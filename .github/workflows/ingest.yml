@@ -1,0 +1,43 @@
+name: Store reading
+
+on:
+  repository_dispatch:
+    types: [reading]
+  workflow_dispatch:
+    inputs:
+      payload:
+        description: "Reading JSON (for testing)"
+        required: true
+        default: '{"source":"phone","battery_level":80,"charging":false}'
+
+permissions:
+  contents: write
+
+jobs:
+  store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Add reading and push (retries if another run pushed first)
+        env:
+          PASSPHRASE: ${{ secrets.DASHBOARD_PASSPHRASE }}
+          PAYLOAD: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload) || inputs.payload }}
+        run: |
+          git config user.name "iphone-health-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5 6; do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            node scripts/ingest.mjs
+            git add data/readings.enc
+            if git diff --cached --quiet; then echo "No change."; exit 0; fi
+            git commit -q -m "Update readings"
+            if git push -q origin HEAD:main; then echo "Pushed on attempt $attempt."; exit 0; fi
+            sleep $(( (RANDOM % 5) + attempt * 2 ))
+          done
+          echo "Push failed after 6 attempts." >&2
+          exit 1
