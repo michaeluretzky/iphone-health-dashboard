@@ -195,7 +195,8 @@
       else if (h.health_pct < 85) a.push(["warn", "Battery health under 85%", `At ${fmt(h.health_pct, 1)}%. Plan for a replacement.`]);
     }
     const s = lastWith(all, "storage_free_gb");
-    const up = usedPct(s);
+    const upRaw = usedPct(s);
+    const up = upRaw === null ? null : Math.round(upRaw);
     if (up !== null) {
       if (up >= 95) a.push(["bad", "Storage almost full", `${fmt(s.storage_free_gb, 1)} GB free. Updates and photos may fail.`]);
       else if (up >= 85) a.push(["warn", "Storage over 85% used", `${fmt(s.storage_free_gb, 1)} GB free.`]);
@@ -251,7 +252,7 @@
 
     const c = lastWith(all, "cycle_count"), c0 = firstWith(rows, "cycle_count");
     cards.push(["cycles", "Charge cycles", c ? fmt(c.cycle_count) : "—", ctx,
-      c ? `${delta(c.cycle_count, c0 && c0 !== c ? c0.cycle_count : null, { digits: 0, goodWhen: "none" })}<span>in range</span>` : "Needs Mac or manual log", ""]);
+      c ? `${delta(c.cycle_count, c0 && c0 !== c ? c0.cycle_count : null, { digits: 0, goodWhen: "none" })}<span>${c0 && c0 !== c ? "in range" : "Total"}</span>` : "Needs Mac or manual log", ""]);
 
     const s = lastWith(all, "storage_free_gb"), s0 = firstWith(rows, "storage_free_gb");
     const up = usedPct(s);
@@ -294,7 +295,7 @@
   }
 
   function buildTable(rows) {
-    const recent = rows.slice(-40).reverse();
+    const recent = rows.slice(-20).reverse();
     $("#table-count").textContent = `Latest ${recent.length} of ${rows.length}`;
     const cell = (v, d, u) => (v === undefined || v === null ? '<span class="muted">—</span>' : `${fmt(v, d)}${u}`);
     $("#rows").innerHTML = recent.length ? recent.map((r, i) => `
@@ -323,7 +324,8 @@
         tooltip: { backgroundColor: css("--surface"), titleColor: css("--text"), bodyColor: css("--text"), borderColor: grid, borderWidth: 1, padding: 10, boxPadding: 4 },
       },
       scales: {
-        x: { type: "time", time: { unit: timeUnit(), tooltipFormat: "MMM d, h:mm a" }, grid: { display: false }, ticks: { color: tick, maxRotation: 0, autoSkipPadding: 18, font: { size: 11 } }, border: { color: grid } },
+        x: { type: "time", min: state.rangeDays ? Date.now() - state.rangeDays * DAY : undefined, max: state.rangeDays ? Date.now() : undefined,
+          time: { unit: timeUnit(), tooltipFormat: "MMM d, h:mm a" }, grid: { display: false }, ticks: { color: tick, maxRotation: 0, autoSkipPadding: 18, font: { size: 11 } }, border: { color: grid } },
         y: { grid: { color: grid }, border: { display: false }, ticks: { color: tick, font: { size: 11 } }, ...yOpts },
       },
       ...extra,
@@ -347,19 +349,30 @@
     const accent = css("--accent"), warn = css("--warn"), info = css("--info"), bad = css("--bad");
     const soft = (c, a) => `color-mix(in srgb, ${c} ${a}%, transparent)`;
 
-    // Battery level
+    // Battery level: raw readings up to 14 days, daily average and low beyond that.
     const lv = rows.filter((r) => has(r, "battery_level"));
-    const chargePts = lv.map((r) => ({ x: tms(r), y: r.charging || r.connected ? r.battery_level : null }));
-    setChart("chart-level", {
-      type: "line",
-      data: { datasets: [
+    const daily = !state.rangeDays || state.rangeDays > 14;
+    let levelSets;
+    if (daily) {
+      const b = new Map();
+      for (const r of lv) { const k = dayKey(tms(r)); const v = b.get(k) || []; v.push(r.battery_level); b.set(k, v); }
+      const ks = [...b.keys()].sort();
+      const dx = (k) => { const [y, m, d] = k.split("-").map(Number); return new Date(y, m - 1, d, 12).getTime(); };
+      levelSets = [
+        { label: "Daily average", data: ks.map((k) => ({ x: dx(k), y: Math.round(b.get(k).reduce((a, x) => a + x, 0) / b.get(k).length) })), borderColor: accent, backgroundColor: soft(accent, 14), fill: "origin", tension: 0.3, pointRadius: ks.length < 45 ? 2 : 0, borderWidth: 2 },
+        { label: "Daily low", data: ks.map((k) => ({ x: dx(k), y: Math.min(...b.get(k)) })), borderColor: warn, backgroundColor: warn, borderDash: [4, 3], tension: 0.3, pointRadius: 0, borderWidth: 1.5 },
+      ];
+    } else {
+      levelSets = [
         { label: "Battery", data: lv.map((r) => ({ x: tms(r), y: r.battery_level })), borderColor: accent, backgroundColor: soft(accent, 14), fill: "origin", tension: 0.25, pointRadius: lv.length < 60 ? 2 : 0, borderWidth: 2 },
-        { label: "Plugged in", data: chargePts, borderColor: "transparent", pointBackgroundColor: info, pointRadius: lv.length < 200 ? 3 : 1.5, showLine: false },
-      ] },
-      options: baseOpts({ min: 0, max: 100, ticks: { stepSize: 25, color: css("--muted"), callback: (v) => `${v}%` } },
-        { plugins: { legend: { display: true, position: "top", align: "end", labels: { color: css("--muted"), boxWidth: 10, boxHeight: 10, usePointStyle: true, font: { size: 12 } } },
-          tooltip: { backgroundColor: css("--surface"), titleColor: css("--text"), bodyColor: css("--text"), borderColor: css("--border"), borderWidth: 1, callbacks: { label: (c) => ` ${c.dataset.label}: ${c.parsed.y}%` } } } }),
-    }, lv.length >= 2, "No battery readings in this range.");
+        { label: "Plugged in", data: lv.map((r) => ({ x: tms(r), y: r.charging || r.connected ? r.battery_level : null })), borderColor: "transparent", pointBackgroundColor: info, backgroundColor: info, pointRadius: lv.length < 200 ? 3 : 2, showLine: false },
+      ];
+    }
+    const lvOpts = baseOpts({ min: 0, max: 100, ticks: { stepSize: 25, color: css("--muted"), callback: (v) => `${v}%` } });
+    lvOpts.plugins.legend = { display: true, position: "top", align: "end", labels: { color: css("--muted"), boxWidth: 10, boxHeight: 10, usePointStyle: true, font: { size: 12 } } };
+    lvOpts.plugins.tooltip.callbacks = { label: (c) => ` ${c.dataset.label}: ${c.parsed.y}%` };
+    if (daily) lvOpts.scales.x.time.tooltipFormat = "EEE, MMM d";
+    setChart("chart-level", { type: "line", data: { datasets: levelSets }, options: lvOpts }, lv.length >= 2, "No battery readings in this range.");
 
     // Health + cycles
     const hp = rows.filter((r) => has(r, "health_pct"));
@@ -406,7 +419,6 @@
     const dayX = (k) => { const [y, m, d] = k.split("-").map(Number); return new Date(y, m - 1, d, 12).getTime(); };
     const dOpts = baseOpts({ position: "left", beginAtZero: true, ticks: { color: css("--muted"), callback: (v) => `${v}%/h` } });
     dOpts.scales.x.time.unit = state.rangeDays && state.rangeDays <= 7 ? "day" : timeUnit();
-    dOpts.scales.x.offset = true;
     dOpts.scales.x.time.tooltipFormat = "EEE, MMM d";
     dOpts.scales.y2 = { position: "right", beginAtZero: true, grid: { display: false }, border: { display: false }, ticks: { color: css("--faint"), precision: 0, font: { size: 11 } } };
     dOpts.plugins.legend = { display: true, position: "top", align: "end", labels: { color: css("--muted"), boxWidth: 10, boxHeight: 10, usePointStyle: true, font: { size: 12 } } };
